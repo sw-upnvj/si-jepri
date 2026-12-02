@@ -9,6 +9,8 @@ let selectedEndTime = '';
 let allTimes = [];
 const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
+let currentBookedSlots = []; // Variabel global untuk jadwal sibuk yang sudah bersih
+
 window.onload = function() {
     // 1. Load Dosen
     fetch(API_URL, {
@@ -31,7 +33,7 @@ window.onload = function() {
     })
     .catch(err => console.error("Error Load Dosen:", err));
 
-    // 2. Load List Jam
+    // 2. Load List Jam (Hanya untuk mengambil data master jam)
     fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -41,14 +43,14 @@ window.onload = function() {
     .then(response => {
         if (response.success && response.data) {
             allTimes = response.data;
+            
+            // Pasang event listener untuk dropdown
             const startSelect = document.getElementById('startTimeSelect');
-            const endSelect = document.getElementById('endTimeSelect');
-            allTimes.forEach(time => {
-                startSelect.innerHTML += `<option value="${time}">${time}</option>`;
-                endSelect.innerHTML += `<option value="${time}">${time}</option>`;
+            startSelect.addEventListener('change', () => {
+                updateEndTimeOptions(); // Update jam selesai setiap jam mulai berubah
+                calculateDuration();
             });
-            startSelect.addEventListener('change', calculateDuration);
-            endSelect.addEventListener('change', calculateDuration);
+            document.getElementById('endTimeSelect').addEventListener('change', calculateDuration);
         }
     })
     .catch(err => console.error("Error Load Jam:", err));
@@ -83,7 +85,6 @@ function renderCalendar() {
     grid.innerHTML = '';
     document.getElementById('monthYearLabel').textContent = `${monthNames[currentMonth]} ${currentYear}`;
 
-    // URUTAN HARI DIMULAI DARI MINGGU
     ['M', 'S', 'S', 'R', 'K', 'J', 'S'].forEach(d => {
         const el = document.createElement('div'); 
         el.className = 'cal-dow'; 
@@ -91,11 +92,10 @@ function renderCalendar() {
         grid.appendChild(el);
     });
 
-    const firstDay = new Date(currentYear, currentMonth, 1).getDay(); // 0 = Minggu
+    const firstDay = new Date(currentYear, currentMonth, 1).getDay();
     const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
     const today = new Date(); today.setHours(0,0,0,0);
 
-    // Buat kotak kosong sebelum tanggal 1
     for (let i = 0; i < firstDay; i++) {
         const el = document.createElement('div'); el.className = 'cal-day empty'; grid.appendChild(el);
     }
@@ -109,7 +109,6 @@ function renderCalendar() {
         box.className = 'cal-day';
         box.textContent = day;
 
-        // 0 = Minggu (Merah), 6 = Sabtu (Abu-abu)
         if (dayOfWeek === 0) {
             box.classList.add('disabled-red'); box.title = "Hari Minggu (Libur)";
         } else if (dayOfWeek === 6) {
@@ -173,10 +172,13 @@ function loadDropdownTimes(dateVal) {
     const endSelect = document.getElementById('endTimeSelect');
     const busyInfo = document.getElementById('busyScheduleInfo');
     const busyList = document.getElementById('busyList');
-    startSelect.value = ""; endSelect.value = "";
+    
+    startSelect.value = ""; 
+    endSelect.innerHTML = '<option value="">-- Pilih --</option>';
     document.getElementById('durationInfo').style.display = 'none';
-    busyInfo.style.display = 'none'; busyList.innerHTML = '';
-    startSelect.options[0].text = "⏳ Memuat..."; endSelect.options[0].text = "⏳ Memuat...";
+    busyInfo.style.display = 'none'; 
+    busyList.innerHTML = '';
+    startSelect.options[0].text = "⏳ Memuat..."; 
 
     fetch(API_URL, {
         method: 'POST',
@@ -185,27 +187,78 @@ function loadDropdownTimes(dateVal) {
     })
     .then(res => res.json())
     .then(response => {
-        startSelect.options[0].text = "-- Pilih --"; endSelect.options[0].text = "-- Pilih --";
-        const bookedSlots = response.data || [];
-        if (bookedSlots.length > 0) {
+        startSelect.options[0].text = "-- Pilih --";
+        
+        let rawBookedSlots = response.data || [];
+        
+        // Membersihkan data duplikat dan format jam
+        let uniqueStrings = new Set();
+        currentBookedSlots = []; // Reset data global dengan data yang sudah bersih
+        
+        rawBookedSlots.forEach(slot => {
+            let sFix = slot.start.trim().padStart(5, '0');
+            let eFix = slot.end.trim().padStart(5, '0');
+            let str = `${sFix} - ${eFix}`;
+            if (!uniqueStrings.has(str)) {
+                uniqueStrings.add(str);
+                currentBookedSlots.push({ start: sFix, end: eFix });
+            }
+        });
+
+        // Tampilkan info jadwal sibuk
+        if (currentBookedSlots.length > 0) {
             busyInfo.style.display = 'block';
-            bookedSlots.forEach(slot => { busyList.innerHTML += `<li>${slot.start} - ${slot.end}</li>`; });
+            currentBookedSlots.forEach(slot => { 
+                busyList.innerHTML += `<li>${slot.start} - ${slot.end}</li>`; 
+            });
         }
+
+        // Populate Start Time Dropdown
+        startSelect.innerHTML = '<option value="">-- Pilih --</option>';
         allTimes.forEach(time => {
             let isBooked = false;
-            bookedSlots.forEach(slot => {
-                let sFix = slot.start.trim(); if (sFix.length === 4) sFix = '0' + sFix;
-                let eFix = slot.end.trim(); if (eFix.length === 4) eFix = '0' + eFix;
-                if (time >= sFix && time < eFix) isBooked = true;
+            currentBookedSlots.forEach(slot => {
+                // Cek apakah jam MULAI berada DI DALAM jadwal sibuk
+                if (time >= slot.start && time < slot.end) isBooked = true;
             });
 
-            const optStart = Array.from(startSelect.options).find(o => o.value === time);
-            if (optStart) { optStart.disabled = isBooked; optStart.text = time + (isBooked ? " (Terisi)" : ""); }
-            const optEnd = Array.from(endSelect.options).find(o => o.value === time);
-            if (optEnd) { optEnd.disabled = isBooked; optEnd.text = time + (isBooked ? " (Terisi)" : ""); }
+            const opt = document.createElement('option');
+            opt.value = time;
+            opt.text = time + (isBooked ? " (Terisi)" : "");
+            opt.disabled = isBooked;
+            startSelect.appendChild(opt);
         });
     })
-    .catch(err => { startSelect.options[0].text = "-- Gagal --"; endSelect.options[0].text = "-- Gagal --"; });
+    .catch(err => { startSelect.options[0].text = "-- Gagal --"; });
+}
+
+function updateEndTimeOptions() {
+    const startTime = document.getElementById('startTimeSelect').value;
+    const endSelect = document.getElementById('endTimeSelect');
+    endSelect.innerHTML = '<option value="">-- Pilih --</option>';
+
+    if (!startTime) return; 
+
+    allTimes.forEach(time => {
+        // Jam selesai harus lebih besar dari jam mulai
+        if (time <= startTime) return; 
+
+        let isOverlap = false;
+        
+        // Cek tumpang tindih dengan jadwal dosen (currentBookedSlots sudah bersih)
+        currentBookedSlots.forEach(slot => {
+            // Logika overlap: (MulaiKita < SelesaiDosen) AND (SelesaiKita > MulaiDosen)
+            if (startTime < slot.end && time > slot.start) {
+                isOverlap = true;
+            }
+        });
+
+        const opt = document.createElement('option');
+        opt.value = time;
+        opt.text = time + (isOverlap ? " (Bentrok Jadwal)" : "");
+        opt.disabled = isOverlap;
+        endSelect.appendChild(opt);
+    });
 }
 
 function calculateDuration() {
@@ -213,6 +266,7 @@ function calculateDuration() {
     const startTime = document.getElementById('startTimeSelect').value;
     const endTime = document.getElementById('endTimeSelect').value;
     const durationInfo = document.getElementById('durationInfo');
+    
     if (startTime && endTime) {
         const [sH, sM] = startTime.split(':').map(Number);
         const [eH, eM] = endTime.split(':').map(Number);
@@ -226,7 +280,9 @@ function calculateDuration() {
             durationInfo.style.background = '#d4edda'; durationInfo.style.color = '#155724'; durationInfo.style.borderLeftColor = '#28a745';
         }
         durationInfo.style.display = 'block';
-    } else { durationInfo.style.display = 'none'; }
+    } else { 
+        durationInfo.style.display = 'none'; 
+    }
 }
 
 function changeAgendaForm() {
